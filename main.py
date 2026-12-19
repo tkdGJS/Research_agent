@@ -11,6 +11,12 @@ def main():
         from tests.test_agent import self_test
         return self_test()
     try:
+        if cfg.update and cfg.index is None:
+            parser.error("--update에는 --index DIR이 필요합니다.")
+        if cfg.index is not None:
+            if cfg.question or cfg.query or cfg.keyword or cfg.check or cfg.plan or cfg.reindex:
+                parser.error("--index DIR [--update] 형식으로 실행하세요.")
+            cfg.root = cfg.index
         if cfg.root is not None:
             if not cfg.root.strip():
                 parser.error("폴더 경로를 지정하세요.")

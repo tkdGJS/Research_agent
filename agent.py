@@ -110,6 +110,9 @@ def run_local(cfg):
         raise SystemExit("로컬 Ollama 모델명을 지정하세요.")
     if cfg.timeout<1 or not 1<=cfg.top_k<=8:
         raise SystemExit("--top-k 1~8, --timeout 1 이상")
+    if getattr(cfg, "index", None) is not None:
+        from tools.local import build_index
+        return build_index(cfg)
     if cfg.check:
         cfg.list_only=cfg.keyword=True
         cfg.llm_tool=False

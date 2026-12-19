@@ -4,9 +4,9 @@ import re
 from collections import Counter
 from http.client import HTTPException
 import hashlib
-import sqlite3
+import fcntl
 import math
-from array import array
+from contextlib import contextmanager
 from pathlib import Path
 from contextlib import closing
 
@@ -104,55 +104,101 @@ def embed(inputs, timeout):
     vectors=data["embeddings"]
     if len(vectors)!=len(inputs) or not all(vectors):
         raise ValueError("임베딩 수 불일치")
-    return [array("f",v) for v in vectors]
+    return vectors
 
 
-def similarity(rows,q,cfg):
-    cache=Path.home()/".cache"/"paper-agent-local"
-    cache.mkdir(parents=True,exist_ok=True,mode=0o700)
-    prefix=hashlib.sha256(str(cfg.root).encode()).hexdigest()
-    texts=[r["file"]+"\n"+r["text"] for r in rows]
-    keys=[hashlib.sha256((EMBED+"\0"+s).encode()).hexdigest() for s in texts]
-    with closing(sqlite3.connect(cache/(prefix+".sqlite3"))) as db:
-        db.execute("CREATE TABLE IF NOT EXISTS vec (k TEXT PRIMARY KEY,v BLOB)")
-        if cfg.reindex:
-            db.execute("DELETE FROM vec")
-            db.commit()
-        indexed={k for k, in db.execute("SELECT k FROM vec")}
-        missing=list({k:s for k,s in zip(keys,texts) if k not in indexed}.items())
-        print(f"[임베딩] 전체 {len(rows)}개 조각 · 신규/변경 {len(missing)}개",flush=True)
-        for i in range(0,len(missing),8):
-            batch=missing[i:i+8]
-            vectors=embed([s for k,s in batch],cfg.timeout)
-            db.executemany("INSERT OR REPLACE INTO vec VALUES (?,?)",
-                           [(k,v.tobytes()) for (k,s),v in zip(batch,vectors)])
-            db.commit()
-            if i%80==0 or i+8>=len(missing):
-                print(f"[색인] {min(i+8,len(missing))}/{len(missing)}",flush=True)
-        db.executemany("DELETE FROM vec WHERE k=?",[(k,) for k in indexed-set(keys)])
-        db.commit()
-        v=embed(["Instruct: Retrieve relevant code and documentation for the question\nQuery: "+q],cfg.timeout)[0]
-        scores=[]
-        for k in keys:
-            w=array("f",db.execute("SELECT v FROM vec WHERE k=?",(k,)).fetchone()[0])
-            if len(w)!=len(v):
-                raise ValueError("임베딩 차원 변경. --reindex 사용")
-            scores.append(sum(a*b for a,b in zip(v,w)))
-        return scores
+@contextmanager
+def open_index(root):
+    import chromadb
+    from chromadb.config import Settings
+
+    key = hashlib.sha256(f"{root}\0{EMBED}".encode()).hexdigest()
+    directory = Path.home() / ".cache" / "paper-agent-local" / "chroma" / key
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (directory / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        client = chromadb.PersistentClient(
+            path=str(directory), settings=Settings(anonymized_telemetry=False)
+        )
+        with closing(client):
+            collection = client.get_or_create_collection(
+                name="chunks", embedding_function=None,
+                configuration={"hnsw": {"space": "cosine"}}
+            )
+            yield collection, directory
 
 
-def search_local(query,cfg,extra=""):
-    rows=list(chunks(cfg.root))
+def synchronize(collection, directory, cfg, rebuild):
+    records = {}
+    for row in chunks(cfg.root):
+        content = f"{row['file']}\0{row['start']}\0{row['end']}\0{row['text']}"
+        records[hashlib.sha256(content.encode()).hexdigest()] = row
+
+    existing = set(collection.get(include=[])["ids"])
+    pending = [key for key in records if rebuild or key not in existing]
+    obsolete = list(existing - records.keys())
+    print(f"[색인] 전체 {len(records)}개 · 임베딩 {len(pending)}개 · 삭제 {len(obsolete)}개", flush=True)
+    # A failed write must be reconciled before serving a saved snapshot.
+    dirty = directory / "incomplete"
+    dirty.touch()
+    for offset in range(0, len(pending), 8):
+        ids = pending[offset:offset + 8]
+        batch = [records[key] for key in ids]
+        vectors = embed([row["file"] + "\n" + row["text"] for row in batch], cfg.timeout)
+        collection.upsert(
+            ids=ids, embeddings=vectors,
+            documents=[row["text"] for row in batch],
+            metadatas=[{k: row[k] for k in ("file", "start", "end")} for row in batch]
+        )
+    for offset in range(0, len(obsolete), 500):
+        collection.delete(ids=obsolete[offset:offset + 500])
+    dirty.unlink()
+
+
+def build_index(cfg):
+    try:
+        with open_index(cfg.root) as (collection, directory):
+            synchronize(collection, directory, cfg, rebuild=not cfg.update)
+            (directory / "snapshot").touch()
+            print(f"[완료] {cfg.root} · {collection.count()}개 조각")
+    except (OSError, ValueError, KeyError, TypeError, HTTPException) as exc:
+        raise SystemExit(f"색인 실패: {exc}") from exc
+
+
+def indexed_search(query, cfg):
+    with open_index(cfg.root) as (collection, directory):
+        if cfg.reindex or not (directory / "snapshot").exists() or (directory / "incomplete").exists():
+            synchronize(collection, directory, cfg, rebuild=cfg.reindex)
+        data = collection.get(include=["documents", "metadatas"])
+        rows = [dict(meta, text=doc) for meta, doc in zip(data["metadatas"], data["documents"])]
+        if not rows:
+            return [], []
+        prompt = "Instruct: Retrieve relevant code and documentation for the question\nQuery: "
+        result = collection.query(
+            query_embeddings=embed([prompt + query], cfg.timeout),
+            n_results=min(len(rows), max(50, cfg.top_k * 10)),
+            include=["distances"]
+        )
+        scores = dict(zip(result["ids"][0], result["distances"][0]))
+        return rows, [1 - scores.get(key, 1) for key in data["ids"]]
+
+
+def search_local(query, cfg, extra=""):
+    vectors = []
+    if cfg.keyword:
+        rows = list(chunks(cfg.root))
+    else:
+        try:
+            rows, vectors = indexed_search(query, cfg)
+        except (ImportError, OSError, ValueError, KeyError, TypeError, HTTPException) as exc:
+            print(f"[벡터 검색 실패] {exc} · 키워드 검색으로 계속합니다.")
+            rows = list(chunks(cfg.root))
     if not rows:
         return []
     print(f"[범위] {len(set(r['file'] for r in rows))}개 파일 · {len(rows)}개 조각")
-    lex=lexical(rows,query+" "+extra)
-    methods=[(lex,1.2)]
-    if not cfg.keyword:
-        try:
-            methods.append((similarity(rows,query,cfg),1.0))
-        except (OSError,ValueError,KeyError,TypeError,HTTPException,sqlite3.Error) as e:
-            print(f"[임베딩 실패] {e} · 키워드 검색으로 계속합니다. ollama pull {EMBED}")
+    methods = [(lexical(rows, query + " " + extra), 1.2)]
+    if vectors:
+        methods.append((vectors, 1.0))
     # Reciprocal rank fusion. 검색 결과가 없는 키워드는 순위에 포함하지 않는다.
     ranks=Counter()
     for scores,weight in methods:

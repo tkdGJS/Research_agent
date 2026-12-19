@@ -105,7 +105,7 @@ def run_local(cfg):
         raise SystemExit("프로젝트 하위 디렉터리를 지정하세요.")
     if cfg.provider!="ollama" or cfg.source!="auto" or cfg.latest or cfg.all_usenix:
         raise SystemExit("--root에서는 로컬 Ollama만 사용합니다. 논문용 출처 옵션은 빼세요.")
-    cfg.model=cfg.model or "qwen3:4b"
+    cfg.model=cfg.model or "qwen3:8b"
     if not re.fullmatch(r"[\w./:-]+",cfg.model) or "cloud" in cfg.model.lower():
         raise SystemExit("로컬 Ollama 모델명을 지정하세요.")
     if cfg.timeout<1 or not 1<=cfg.top_k<=8:
@@ -176,7 +176,7 @@ def run_papers(cfg, ap):
     from openai import OpenAI, APIError, RateLimitError
     if cfg.provider=="ollama":
         url,key="http://localhost:11434/v1","ollama"
-        cfg.model=cfg.model or "qwen3:4b"
+        cfg.model=cfg.model or "qwen3:8b"
     elif cfg.provider=="vllm":
         if not cfg.model:
             ap.error("--model에 vLLM 서버의 모델명을 지정하세요.")

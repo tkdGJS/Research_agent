@@ -81,12 +81,15 @@ def korean_code_answer(model, rows, question, timeout):
         prefix = (f"검색한 파일명과 본문에는 폴더 이름 ‘{missing}’이 나오지 않아 "
                   "명칭의 뜻은 확인할 수 없습니다.\n")
         question = "이 폴더의 문서에서 설명하는 기능만 한국어로 요약하세요. 폴더 이름의 의미는 추측하지 마세요."
-    instructions = ("자료를 바탕으로 한국어로만 2~4문장으로 답하세요. 영어 제목은 한국어로 풀어 쓰세요. "
-                    "추론 과정은 생략하고 각 문장에 근거 번호를 붙이세요.")
+    instructions = ("제공된 소스코드를 근거로 한국어로 상세하게 설명하세요. "
+    "동작 원리, 실행 조건, 처리 순서, 예외 상황을 설명하세요. "
+    "관련 함수명과 변수명은 원문을 유지하세요. "
+    "필요하면 코드 예시를 포함하세요. "
+    "각 설명에 근거 번호를 표시하세요.")
     evidence = json.dumps(rows, ensure_ascii=False)
     body = {
         "model": model, "stream": False,
-        "options": {"temperature": 0.1, "num_predict": 768},
+        "options": {"temperature": 0.1, "num_predict": 2048, "num_ctx": 8192},
         "format": {"type": "object", "properties": {"answer": {"type": "string"}},
                    "required": ["answer"], "additionalProperties": False},
         "messages": [{"role": "system", "content": LOCAL_RULES}],

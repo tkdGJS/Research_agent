@@ -173,6 +173,8 @@ def indexed_search(query, cfg):
         rows = [dict(meta, text=doc) for meta, doc in zip(data["metadatas"], data["documents"])]
         if not rows:
             return [], []
+        if project_overview(query, cfg.root, rows):
+            return rows, []
         prompt = "Instruct: Retrieve relevant code and documentation for the question\nQuery: "
         result = collection.query(
             query_embeddings=embed([prompt + query], cfg.timeout),
@@ -181,6 +183,22 @@ def indexed_search(query, cfg):
         )
         scores = dict(zip(result["ids"][0], result["distances"][0]))
         return rows, [1 - scores.get(key, 1) for key in data["ids"]]
+
+
+def project_overview(query, root, rows):
+    name = root.name.casefold()
+    question = query.casefold()
+    if not name or name not in question:
+        return []
+    remainder = question.replace(name, " ", 1)
+    remainder = re.sub(r"한글로|한국어로|말해줘|말해|설명해줘|알려줘|뭐야|무엇인가요|개요|what is", " ", remainder)
+    if remainder.strip(" ?!.\t\n") not in ("", "가", "이", "은", "는", "란"):
+        return []
+    if any(name in row["text"].casefold() or name in row["file"].casefold() for row in rows):
+        return []
+    docs = [row for row in rows if row["start"] == 1 and "/" not in row["file"]
+            and row["file"].lower().startswith("readme")]
+    return sorted(docs, key=lambda row: (len(row["file"]), row["file"]))
 
 
 def search_local(query, cfg, extra=""):
@@ -196,6 +214,10 @@ def search_local(query, cfg, extra=""):
     if not rows:
         return []
     print(f"[범위] {len(set(r['file'] for r in rows))}개 파일 · {len(rows)}개 조각")
+    overview = project_overview(query, cfg.root, rows)
+    if overview:
+        return [dict(row, number=i, missing_project_name=cfg.root.name)
+                for i, row in enumerate(overview[:cfg.top_k], 1)]
     methods = [(lexical(rows, query + " " + extra), 1.2)]
     if vectors:
         methods.append((vectors, 1.0))

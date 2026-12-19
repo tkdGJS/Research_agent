@@ -74,6 +74,44 @@ def local_post(endpoint,payload,timeout):
     return data
 
 
+def korean_code_answer(model, rows, question, timeout):
+    missing = rows[0].get("missing_project_name")
+    prefix = ""
+    if missing:
+        prefix = (f"검색한 파일명과 본문에는 폴더 이름 ‘{missing}’이 나오지 않아 "
+                  "명칭의 뜻은 확인할 수 없습니다.\n")
+        question = "이 폴더의 문서에서 설명하는 기능만 한국어로 요약하세요. 폴더 이름의 의미는 추측하지 마세요."
+    instructions = ("자료를 바탕으로 한국어로만 2~4문장으로 답하세요. 영어 제목은 한국어로 풀어 쓰세요. "
+                    "추론 과정은 생략하고 각 문장에 근거 번호를 붙이세요.")
+    evidence = json.dumps(rows, ensure_ascii=False)
+    body = {
+        "model": model, "stream": False,
+        "options": {"temperature": 0.1, "num_predict": 768},
+        "format": {"type": "object", "properties": {"answer": {"type": "string"}},
+                   "required": ["answer"], "additionalProperties": False},
+        "messages": [{"role": "system", "content": LOCAL_RULES}],
+    }
+    if model.startswith("qwen3:"):
+        body["think"] = False
+        instructions += " /no_think"
+    for attempt in range(2):
+        prompt = f"자료: {evidence}\n질문: {question}\n{instructions}"
+        body["messages"][1:] = [{"role": "user", "content": prompt}]
+        result = local_post("chat", body, timeout)
+        try:
+            answer = json.loads(result["message"]["content"])["answer"]
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not isinstance(answer, str) or result.get("done_reason") == "length":
+            continue
+        prose = re.sub(r"`[^`]*`", "", answer)
+        if (re.search(r"[가-힣]{2,}", prose) and
+                not re.search(r"</?think>|(?:[a-zA-Z]+[ ,.!?]+){5}", prose, re.I)):
+            return prefix + answer.strip()
+        instructions = "앞선 응답의 언어가 잘못되었습니다. " + instructions
+    return prefix + "한국어 답변을 생성하지 못했습니다. 위의 검색 결과에서 근거를 확인해 주세요."
+
+
 def summarize_local(model, papers, question, timeout, code=False):
     from urllib.error import HTTPError
     from urllib.request import build_opener, ProxyHandler
@@ -82,7 +120,15 @@ def summarize_local(model, papers, question, timeout, code=False):
     if not brief:
         print("[검색] 요약할 논문이 없습니다.")
         return ""
-    rules = LOCAL_RULES if code else RULES
+    if code:
+        print("[Ollama] 한국어 답변 생성 중", flush=True)
+        try:
+            answer = korean_code_answer(model, brief, question, timeout)
+        except (OSError, ValueError, HTTPException) as exc:
+            raise SystemExit(f"한국어 답변 생성 실패: {exc}") from None
+        print(answer)
+        return answer
+    rules = RULES
     body = {"model": model, "stream": True, "options": {"num_predict": 512, "temperature": 0.2},
             "messages": [{"role": "system", "content": rules},
                          {"role": "user", "content": question + "\n" + json.dumps(brief, ensure_ascii=False)}]}

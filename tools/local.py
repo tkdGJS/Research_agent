@@ -19,9 +19,14 @@ SECRET = re.compile(r"(?i)(?:api[_-]?key|secret|passwd|password|access[_-]?token
 EMBED = "qwen3-embedding:0.6b"
 
 
-def chunks(root):
+def source_files(root, files=None):
     skipped=0
+    if files is not None:
+        parents = {parent for path in files for parent in path.parents}
     for base,dirs,names in os.walk(root,followlinks=False):
+        if files is not None:
+            dirs[:] = [d for d in dirs if Path(base)/d in parents]
+            names = [name for name in names if Path(base)/name in files]
         dirs[:]=sorted(d for d in dirs if not d.startswith(".") and d.lower() not in IGNORE
                        and not (Path(base)/d).is_symlink())
         for name in sorted(names):
@@ -46,24 +51,29 @@ def chunks(root):
             if any("PRIVATE KEY-----" in line for line in lines):
                 continue
             lines=["[민감정보 줄 제외]" if SECRET.search(line) else line for line in lines]
-            start=0
-            while start<len(lines):
-                end=start
-                size=0
-                while end<len(lines) and end-start<35 and size+len(lines[end])+1<=1300:
-                    size+=len(lines[end])+1
-                    end+=1
-                if end==start:
-                    end+=1
-                body="\n".join(lines[start:end])
-                if body.strip():
-                    for offset in range(0,len(body),1300):
-                        yield {"file":rel,"start":start+1,"end":end,"text":body[offset:offset+1300]}
-                if end==len(lines):
-                    break
-                start=end-min(5,(end-start)//4)
+            yield rel, lines
     if skipped:
         print(f"[제외] 2MB 초과, 읽기 실패 또는 UTF-8 외 파일 {skipped}개")
+
+
+def chunks(root):
+    for rel, lines in source_files(root):
+        start=0
+        while start<len(lines):
+            end=start
+            size=0
+            while end<len(lines) and end-start<35 and size+len(lines[end])+1<=1300:
+                size+=len(lines[end])+1
+                end+=1
+            if end==start:
+                end+=1
+            body="\n".join(lines[start:end])
+            if body.strip():
+                for offset in range(0,len(body),1300):
+                    yield {"file":rel,"start":start+1,"end":end,"text":body[offset:offset+1300]}
+            if end==len(lines):
+                break
+            start=end-min(5,(end-start)//4)
 
 
 def words(text):
@@ -207,7 +217,7 @@ def search_local(query, cfg, extra=""):
         rows = list(chunks(cfg.root))
     else:
         try:
-            rows, vectors = indexed_search(query, cfg)
+            rows, vectors = indexed_search(extra or query, cfg)
         except (ImportError, OSError, ValueError, KeyError, TypeError, HTTPException) as exc:
             print(f"[벡터 검색 실패] {exc} · 키워드 검색으로 계속합니다.")
             rows = list(chunks(cfg.root))
@@ -228,6 +238,16 @@ def search_local(query, cfg, extra=""):
             if scores[i]>0:
                 ranks[i]+=weight/(10+rank)
     result=[]
+    # Keep explicit version context alongside implementation hits.
+    if getattr(cfg, "retriever", "rag") in ("auto", "hybrid") and cfg.top_k > 1:
+        versions = re.findall(r"[a-zA-Z]+[_-]v\d+", query.lower())
+        for row in rows if versions else ():
+            if row["start"] != 1 or not row["file"].lower().startswith("readme"):
+                continue
+            title = row["text"].splitlines()[0].lower()
+            if any(re.search(r"\b" + version + r"\b", title) for version in versions):
+                result.append(dict(row, number=1))
+                break
     for i,_ in ranks.most_common():
         r=rows[i]
         if any(p["file"]==r["file"] and p["start"]==r["start"] for p in result):

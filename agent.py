@@ -6,6 +6,8 @@ import sys
 from getpass import getpass
 from pathlib import Path
 from typing import TypedDict
+from subprocess import SubprocessError
+from tools.context import merge_context
 
 from cli import read_question
 from llm import RULES, explain_429, summarize_local
@@ -18,6 +20,9 @@ from tools.web import ERRORS
 class State(TypedDict, total=False):
     question: str
     plan: list
+    strategy: str
+    vector_rows: list
+    graph_rows: list
     rows: list
     failures: list
     answer: str
@@ -90,7 +95,13 @@ def local_tools(state,cfg):
     print(f"[실행] {name} · root={cfg.root}",flush=True)
     rows=LOCAL_TOOLS[name](state["question"],cfg,term)
     cfg.trace.append((name,term,origin,len(rows)))
+    return show_evidence(rows, cfg)
+
+
+def show_evidence(rows, cfg):
     for r in rows:
+        if "relation" in r:
+            print(f"[CodeGraph] {r['relation']}")
         print(f"[{r['number']}] {r['file']}:{r['start']}-{r['end']}")
         if cfg.list_only:
             print(r["text"])
@@ -122,8 +133,39 @@ def run_local(cfg):
     state={"question":q}
     def select(s):
         return local_select(s,cfg)
-    def tools(s):
-        return local_tools(s,cfg)
+    def route(s):
+        if cfg.plan:
+            return END
+        if s["strategy"] == "hybrid":
+            return ["vector", "codegraph"]
+        return ["vector"] if s["strategy"] == "rag" else ["codegraph"]
+
+    def vector(s):
+        _, term, _ = s["plan"][0]
+        return {"vector_rows": LOCAL_TOOLS["search_local"](q, cfg, term)}
+
+    def codegraph(s):
+        _, term, _ = s["plan"][0]
+        try:
+            rows = LOCAL_TOOLS["search_codegraph"](q, cfg, term)
+        except (OSError, ValueError, KeyError, TypeError, SubprocessError) as exc:
+            if cfg.retriever == "codegraph":
+                raise SystemExit(f"CodeGraph 검색 실패: {exc}") from exc
+            print(f"[CodeGraph 검색 실패] {exc}")
+            rows = []
+        if not rows and s["strategy"] == "codegraph" and cfg.retriever == "auto":
+            print("[자동 선택] 코드 그래프 결과가 없어 RAG로 검색합니다.")
+            return {"graph_rows": [], **vector(s)}
+        return {"graph_rows": rows}
+
+    def merge(s):
+        _, term, origin = s["plan"][0]
+        for key, name in (("vector_rows", "search_local"), ("graph_rows", "search_codegraph")):
+            if key in s:
+                cfg.trace.append((name, term, origin, len(s[key])))
+        rows = merge_context(s.get("graph_rows", []), s.get("vector_rows", []), cfg.top_k)
+        return show_evidence(rows, cfg)
+
     def answer(s):
         return {"answer":summarize_local(cfg.model,s["rows"],q,cfg.timeout,code=True)}
     try:
@@ -131,17 +173,23 @@ def run_local(cfg):
     except ImportError:
         state.update(select(state))
         if not cfg.plan:
-            state.update(tools(state))
+            for node in route(state):
+                state.update(vector(state) if node == "vector" else codegraph(state))
+            state.update(merge(state))
             if state["rows"] and not cfg.list_only:
                 answer(state)
         return
     graph=StateGraph(State)
     graph.add_node("select",select)
-    graph.add_node("tools",tools)
+    graph.add_node("vector", vector)
+    graph.add_node("codegraph", codegraph)
+    graph.add_node("merge", merge)
     graph.add_node("answer",answer)
     graph.add_edge(START,"select")
-    graph.add_conditional_edges("select",lambda s: END if cfg.plan else "tools",["tools",END])
-    graph.add_conditional_edges("tools",lambda s: END if cfg.list_only or not s["rows"] else "answer",["answer",END])
+    graph.add_conditional_edges("select", route, ["vector", "codegraph", END])
+    graph.add_edge("vector", "merge")
+    graph.add_edge("codegraph", "merge")
+    graph.add_conditional_edges("merge",lambda s: END if cfg.list_only or not s["rows"] else "answer",["answer",END])
     graph.add_edge("answer",END)
     graph.compile().invoke(state)
 

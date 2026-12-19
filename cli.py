@@ -28,7 +28,7 @@ def print_trace(trace):
     if trace:
         print("\n[실제 Tool 실행 내역]")
         for i,(name,q,via,count) in enumerate(trace,1):
-            unit = "개 조각" if name == "search_local" else "편"
+            unit = "개 조각" if name in ("search_local", "search_codegraph") else "편"
             result = f"{count}{unit}" if isinstance(count, int) else count
             print(f"{i}. {name}(query={q!r}) · {via} · {result}")
 
@@ -53,6 +53,8 @@ def make_parser():
     paths.add_argument("--index", help="폴더의 ChromaDB 색인을 새로 구축")
     ap.add_argument("--update", action="store_true", help="--index에서 변경 사항만 갱신")
     paths.add_argument("--root", help="지정한 로컬 폴더만 검색")
+    ap.add_argument("--retriever", choices=["rag","codegraph","hybrid","auto"], default="rag",
+                    help="로컬 검색 방식 (기본 rag)")
     ap.add_argument("--llm-tool",action="store_true",help="로컬 검색어를 Ollama Tool Call로 추가 생성")
     ap.add_argument("--keyword",action="store_true",help="임베딩 생략")
     ap.add_argument("--reindex",action="store_true",help="로컬 벡터 캐시 재생성")

@@ -2,6 +2,7 @@
 from .arxiv import search_arxiv
 from .usenix import search_usenix
 from .local import search_local
+from .codegraph import search_codegraph
 
 
 # Tool Registry와 모델에 제공할 JSON Schema
@@ -16,7 +17,7 @@ SCHEMAS = [{"type":"function","function":{"name":name,"description":desc,
             "required":["query"],"additionalProperties":False}}} for name,desc in DESCRIPTIONS.items()]
 
 
-LOCAL_TOOLS = {"search_local": search_local}
+LOCAL_TOOLS = {"search_local": search_local, "search_codegraph": search_codegraph}
 
 
 LOCAL_SCHEMA = {"type":"function","function":{"name":"search_local",

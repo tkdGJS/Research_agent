@@ -119,10 +119,25 @@ def local_select(state,cfg):
     q=state["question"]
     term=q
     origin="--root 로컬 지정"
-    if cfg.llm_tool:
+    mode = getattr(cfg, "retriever", "rag")
+    strategy = "hybrid" if mode == "auto" else mode
+    if mode != "rag":
+        term = re.sub("리클레임|메모리 회수", "reclaim", q)
+    if cfg.llm_tool or (mode == "auto" and not cfg.check):
         req={"model":cfg.model,"stream":False,"tools":[LOCAL_SCHEMA],
              "messages":[{"role":"system","content":"Call search_local once. Keep symbol names. Add short English code search terms. Do not answer."},
                          {"role":"user","content":q}]}
+        if mode == "auto":
+            req["tools"] = [{"type": "function", "function": {
+                "name": "search_local",
+                "description": "Choose a local retrieval strategy and English code search terms.",
+                "parameters": {"type": "object", "properties": {
+                    "strategy": {"type": "string", "enum": ["rag", "codegraph", "hybrid"]},
+                    "query": {"type": "string"}},
+                    "required": ["strategy", "query"]}}}]
+            req["messages"][0]["content"] = (
+                "Call search_local once. Use rag for docs, codegraph for exact symbol calls, "
+                "hybrid for implementation questions. Put English identifiers first. Do not answer.")
         if cfg.model.startswith("qwen3:"):
             req["think"]=False
         try:
@@ -133,6 +148,8 @@ def local_select(state,cfg):
                 if isinstance(args,str):
                     args=json.loads(args)
                 if fn["name"]=="search_local" and isinstance(args,dict) and isinstance(args.get("query"),str) and args["query"].strip():
+                    if mode == "auto" and args.get("strategy") in ("rag", "codegraph", "hybrid"):
+                        strategy = args["strategy"]
                     term=args["query"].strip()[:300]
                     origin="LLM Tool Call"
                     break
@@ -140,5 +157,5 @@ def local_select(state,cfg):
             print(f"[선택 오류] {e}")
         if origin!="LLM Tool Call":
             print("[LLM 호출 제안 없음] 원래 질문으로 로컬 검색")
-    print(f"[선택 · {origin}] search_local(query={term!r})")
-    return {"plan":[("search_local",term,origin)]}
+    print(f"[선택 · {origin}] {strategy}(query={term!r})")
+    return {"plan":[("search_local",term,origin)], "strategy": strategy}

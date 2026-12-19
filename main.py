@@ -11,6 +11,10 @@ def main():
         from tests.test_agent import self_test
         return self_test()
     try:
+        if cfg.retriever != "rag" and cfg.root is None:
+            parser.error("--retriever는 --root DIR과 함께 사용하세요.")
+        if cfg.retriever in ("codegraph", "auto") and cfg.reindex:
+            parser.error("--reindex는 rag 또는 hybrid에서 사용하세요.")
         if cfg.update and cfg.index is None:
             parser.error("--update에는 --index DIR이 필요합니다.")
         if cfg.index is not None:

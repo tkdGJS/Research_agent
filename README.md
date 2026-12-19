@@ -33,36 +33,33 @@ python main.py
 
 ### 로컬 질문 한 건의 처리 과정
 
-다음은 미리 색인한 폴더에 `--root`로 질문할 때의 일반적인 실행 순서입니다. ChromaDB는 Python 프로세스에서 로컬 저장소를 열고, Ollama는 임베딩과 답변 생성을 담당합니다.
+LangGraph가 검색 방식을 선택하고, 각 도구가 돌려준 코드 조각을 모아 답변 모델에 전달합니다. ChromaDB와 CodeGraph는 각각 독립된 인덱스를 사용합니다.
 
 ```text
 질문 + --root DIR
   │
-  ▼
-LangGraph 시작
+  ├─ select · 검색 전략 결정
+  │  ├── rag (기본) / codegraph / hybrid → 지정한 방식 사용
+  │  └── auto → Ollama가 검색 방식과 영어 검색어를 함께 선택
   │
-  ├─ select · 검색 계획 결정
-  │  ├── 기본값 → 원본 질문 사용
-  │  ├── --llm-tool → Ollama로 영어 키워드 추가
-  │  └── 검색 계획을 State["plan"]에 저장
+  ├─ 검색 · hybrid에서는 두 노드를 병렬 실행
+  │  ├── vector → search_local
+  │  │   ├── Ollama 질문 임베딩 → ChromaDB HNSW 검색
+  │  │   ├── 파일명, 함수 정의, 본문 키워드 검색
+  │  │   └── RRF로 순위 통합 → vector_rows
+  │  └── codegraph → search_codegraph
+  │      ├── 영문 심볼 검색 → 정의 위치 확인
+  │      ├── 직접 호출하는 함수와 호출되는 함수 조회
+  │      └── 지정한 폴더 안의 소스 발췌 → graph_rows
   │
-  ├─ tools · search_local 실행
-  │  ├── ChromaDB에서 전체 조각의 본문과 메타데이터 조회
-  │  ├── 벡터 검색
-  │  │   ├── Ollama로 원본 질문 임베딩
-  │  │   └── ChromaDB의 HNSW 인덱스에서 가까운 벡터 검색
-  │  ├── 키워드 검색 → 파일명, 본문, 함수·클래스 정의 비교
-  │  └── RRF로 두 순위를 합쳐 상위 조각을 State["rows"]에 저장
+  ├─ merge · 두 결과를 번갈아 선택하고 중복 제거 → rows
+  │  └── 검색 결과가 없거나 --list-only 사용 시 종료
   │
-  ├─ 조건 분기
-  │  ├── 검색 결과 없음 또는 --list-only → 종료
-  │  └── 그 외 → answer 실행
-  │
-  └─ answer · 한국어 답변 생성
-     ├── 원본 질문과 검색한 코드 조각을 Ollama에 전달
-     ├── 답변 형식과 한국어 사용 여부 검사 (실패 시 1회 재시도)
-     └── 답변 출력 후 종료
+  └─ answer · 원본 질문과 근거를 Ollama에 전달
+     └── 답변 형식과 한국어 사용 여부 검사 (실패 시 1회 재시도)
 ```
+
+**결과 병합**은 CodeGraph 결과부터 시작합니다. 최종 근거는 기본 4개이며 `--top-k`로 1~8개를 지정합니다. 코드 본문 합계는 최대 8,000자로 제한합니다. 파일 경로와 줄 번호는 원본에서 근거를 확인하는 데 사용합니다.
 
 **검색 순위**는 코드 본문, 파일명, 함수·클래스 정의를 이용한 키워드 검색과 벡터 검색을 결합해 정합니다. RRF(Reciprocal Rank Fusion)는 각 검색에서 높은 순위에 오른 조각에 더 많은 점수를 줍니다. 기본적으로 상위 4개 조각을 답변 모델에 전달합니다.
 
@@ -121,6 +118,41 @@ python main.py --index ./tools --update
 
 색인에는 코드 원문, 상대 경로, 줄 번호와 임베딩이 포함됩니다. ChromaDB는 `~/.cache/paper-agent-local/chroma/` 아래에 폴더와 임베딩 모델별로 데이터를 저장합니다. 숨김 파일, 심볼릭 링크, 2MB 초과 파일과 일부 민감 파일은 탐색에서 제외합니다.
 
+### CodeGraph로 함수 호출 관계 찾기
+
+| `--retriever` | 적합한 질문 | 동작 |
+|---|---|---|
+| `rag` | 프로젝트 개요, 문서에 설명된 개념 | ChromaDB와 키워드 검색을 결합합니다. |
+| `codegraph` | 특정 함수를 어디서 호출하는가? | CodeGraph CLI에서 심볼과 직접 호출 관계를 조회합니다. |
+| `hybrid` | 문서에서 설명한 정책을 코드에서 어떻게 구현했는가? | 두 검색을 병렬 실행합니다. CodeGraph를 사용할 수 없으면 RAG 결과로 계속합니다. |
+| `auto` | 질문마다 검색 방식을 선택하고 싶은 경우 | Ollama가 도구 호출 한 번으로 전략과 검색어를 정합니다. 선택에 실패하면 hybrid로 진행합니다. |
+
+CodeGraph를 쓰려면 `codegraph` CLI가 실행 경로에 있어야 합니다. 대상 프로젝트 또는 상위 폴더에 기존 인덱스가 있으면 재사용합니다. 새로 구축하려면 해당 프로젝트에서 아래 명령을 실행하세요.
+
+```bash
+codegraph init .
+codegraph status .
+# 소스 변경 후 인덱스 동기화
+codegraph sync .
+```
+
+Research Agent 루트에서 다음과 같이 실행합니다. 예시는 `scheduled_prefill_reclaim_blocks`가 있는 저장소를 가정합니다. 경로와 심볼을 분석 대상에 맞게 변경하세요.
+
+```bash
+# 모델 호출 없이 정의와 호출 위치 확인
+python main.py --root ./my-project --retriever codegraph --check "scheduled_prefill_reclaim_blocks"
+
+# 문서와 구현을 함께 검색해 한국어로 답변
+python main.py --root ./my-project --retriever hybrid --top-k 6 "vendor_v8의 리클레임 정책은 어떻게 동작해?"
+
+# 검색 방식을 자동 선택하고 답변 생성 전 근거만 표시
+python main.py --root ./my-project --retriever auto --list-only "scheduled_prefill_reclaim_blocks를 어디서 호출해?"
+```
+
+CodeGraph는 영문 식별자 후보를 최대 5개 검색하고 상위 정의 2개의 호출 관계를 조회합니다. 한국어 질문에 심볼이 없으면 `--llm-tool`로 영어 검색어를 생성할 수 있습니다. `--check`는 모델 호출을 생략하므로 auto에서는 키워드와 CodeGraph를 함께 사용합니다.
+
+상위 인덱스를 사용해도 최종 근거는 `--root` 내부 파일로 제한합니다. `--index`와 `--update`는 ChromaDB를 관리하며 CodeGraph는 별도로 동기화합니다.
+
 ### 논문 검색하기
 
 ```bash
@@ -144,5 +176,6 @@ python main.py --plan "USENIX에서 메모리 관리 논문을 찾아줘"
 | [agent.py](agent.py) | LangGraph 상태, 노드, 조건부 분기와 도구 실행 |
 | [routing.py](routing.py) · [tools/registry.py](tools/registry.py) | 검색어와 출처 선택, 도구 등록 및 호출 스키마 |
 | [tools/local.py](tools/local.py) | 파일 분할, ChromaDB 색인, 하이브리드 검색과 순위 통합 |
+| [tools/codegraph.py](tools/codegraph.py) · [tools/context.py](tools/context.py) | 심볼과 호출 관계 조회, 경로 제한, 근거 병합 |
 | [tools/arxiv.py](tools/arxiv.py) · [tools/usenix.py](tools/usenix.py) | 논문 출처별 검색과 결과 처리 |
 | [llm.py](llm.py) | Ollama 요청, 근거 기반 프롬프트 구성과 답변 검증 |

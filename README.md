@@ -13,55 +13,55 @@ python main.py --root ./my-project "스케줄러가 KV cache 블록을 회수하
 
 [main.py](main.py)가 명령행 옵션으로 실행 경로를 결정합니다. 논문 검색과 로컬 질의에서는 [LangGraph 워크플로우](agent.py)가 검색 계획, 검색 결과, 답변을 상태로 전달합니다.
 
-```mermaid
-flowchart TD
-    CLI["python main.py"] --> Mode{"실행 옵션"}
-    Mode -->|"기본"| Papers["논문 검색 계획"]
-    Mode -->|"--root DIR"| Local["로컬 검색 계획"]
-    Mode -->|"--index DIR"| Index["파일 탐색 · 분할 · 임베딩"]
-    Papers --> Sources["arXiv 또는 USENIX 검색"]
-    Local --> Hybrid["벡터 검색과 키워드 검색"]
-    Index --> DB[("ChromaDB")]
-    DB --> Hybrid
-    Sources --> List["논문 목록과 링크"]
-    Hybrid --> Code["코드 발췌와 파일 위치"]
-    List --> Summary["논문 요약"]
-    Code --> Answer["근거를 인용한 한국어 답변"]
+```text
+python main.py
+├── 논문 검색 (기본)
+│   ├── 검색어와 출처 선택
+│   ├── arXiv 또는 USENIX 검색 (두 출처 동시 지정 가능)
+│   └── 논문 목록과 링크 출력 → 한국어 요약
+│
+├── 로컬 색인 구축 (--index DIR)
+│   ├── 소스코드와 문서 탐색 → 텍스트 조각으로 분할
+│   ├── Ollama로 각 조각의 임베딩 생성
+│   └── ChromaDB에 벡터, 원문, 파일 경로와 줄 번호 저장
+│
+└── 로컬 코드 질의 (--root DIR)
+    ├── 질문과 관련된 코드 조각 검색
+    ├── 근거 파일 경로와 줄 번호 출력
+    └── 검색한 코드를 바탕으로 한국어 답변 생성
 ```
 
 ### 로컬 질문 한 건의 처리 과정
 
 다음은 미리 색인한 폴더에 `--root`로 질문할 때의 일반적인 실행 순서입니다. ChromaDB는 Python 프로세스에서 로컬 저장소를 열고, Ollama는 임베딩과 답변 생성을 담당합니다.
 
-```mermaid
-sequenceDiagram
-    actor U as 사용자
-    participant G as LangGraph
-    participant R as 로컬 검색 도구
-    participant C as ChromaDB
-    participant O as Ollama
-    U->>G: 질문과 검색할 폴더
-    G->>G: select · 검색 계획 생성
-    opt --llm-tool 사용
-        G->>O: 영어 검색어 생성 요청
-        O-->>G: 키워드 검색에 추가할 용어
-    end
-    G->>R: tools · search_local 호출
-    R->>C: collection.get()
-    C-->>R: 전체 조각의 본문, ID, 메타데이터
-    R->>O: 원본 질문 임베딩 요청
-    O-->>R: 질문 벡터
-    R->>C: collection.query()
-    C-->>R: HNSW 후보 ID와 코사인 거리
-    R->>R: 키워드 검색 후 두 순위를 RRF로 통합
-    R-->>G: 상위 코드 조각을 rows에 저장
-    alt 검색 결과가 없거나 --list-only 사용
-        G-->>U: 검색 단계에서 종료
-    else 답변 생성
-        G->>O: answer · 원본 질문과 근거 조각 전달
-        O-->>G: 한국어 답변
-        G-->>U: 파일 경로, 줄 번호, 답변과 도구 실행 내역
-    end
+```text
+질문 + --root DIR
+  │
+  ▼
+LangGraph 시작
+  │
+  ├─ select · 검색 계획 결정
+  │  ├── 기본값 → 원본 질문 사용
+  │  ├── --llm-tool → Ollama로 영어 키워드 추가
+  │  └── 검색 계획을 State["plan"]에 저장
+  │
+  ├─ tools · search_local 실행
+  │  ├── ChromaDB에서 전체 조각의 본문과 메타데이터 조회
+  │  ├── 벡터 검색
+  │  │   ├── Ollama로 원본 질문 임베딩
+  │  │   └── ChromaDB의 HNSW 인덱스에서 가까운 벡터 검색
+  │  ├── 키워드 검색 → 파일명, 본문, 함수·클래스 정의 비교
+  │  └── RRF로 두 순위를 합쳐 상위 조각을 State["rows"]에 저장
+  │
+  ├─ 조건 분기
+  │  ├── 검색 결과 없음 또는 --list-only → 종료
+  │  └── 그 외 → answer 실행
+  │
+  └─ answer · 한국어 답변 생성
+     ├── 원본 질문과 검색한 코드 조각을 Ollama에 전달
+     ├── 답변 형식과 한국어 사용 여부 검사 (실패 시 1회 재시도)
+     └── 답변 출력 후 종료
 ```
 
 **검색 순위**는 코드 본문, 파일명, 함수·클래스 정의를 이용한 키워드 검색과 벡터 검색을 결합해 정합니다. RRF(Reciprocal Rank Fusion)는 각 검색에서 높은 순위에 오른 조각에 더 많은 점수를 줍니다. 기본적으로 상위 4개 조각을 답변 모델에 전달합니다.

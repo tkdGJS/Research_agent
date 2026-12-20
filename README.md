@@ -175,7 +175,7 @@ python main.py --plan "USENIX에서 메모리 관리 논문을 찾아줘"
 [compare_retrievers.sh](compare_retrievers.sh)는 세 가지 고정 모드에 동일한 정답셋과 K를 적용하고 지표별로 결과를 나란히 출력합니다. 각 질문을 세 모드에서 실행한 뒤 로컬 모델로 채점합니다. `--from-report`를 사용하면 저장된 JSON에서 세 열만 읽어 모델 호출 없이 표를 다시 볼 수 있습니다.
 
 ```bash
-./compare_retrievers.sh --root ../zoneatten_gpu/spanmux --judge-model qwen3:4b --eval-output results.json
+./compare_retrievers.sh --root ../zoneatten_gpu/spanmux --judge-model qwen3:8b --eval-output results.json
 ./compare_retrievers.sh --from-report results.json
 ```
 
@@ -186,7 +186,7 @@ python main.py --plan "USENIX에서 메모리 관리 논문을 찾아줘"
 동일한 질문과 근거 개수로 `rag`, `codegraph`, `hybrid`, `auto`를 순차 실행합니다. [예제 정답셋](eval/spanmux.json)은 spanmux의 문서, 함수 호출 관계, 문서와 구현의 일치 여부를 묻는 세 질문입니다. 해당 소스와 두 인덱스가 준비된 환경에서 실행하세요.
 
 ```bash
-python main.py --root ../zoneatten_gpu/spanmux --evaluate eval/spanmux.json --top-k 4 --judge-model qwen3:4b
+python main.py --root ../zoneatten_gpu/spanmux --evaluate eval/spanmux.json --top-k 4 --judge-model qwen3:8b
 ```
 
 - `--retriever hybrid`를 추가하면 한 방식만 평가합니다. `--repeat 3`은 질문과 검색 방식의 각 조합을 세 번 실행합니다. 질문마다 먼저 실행하는 방식을 바꿉니다.

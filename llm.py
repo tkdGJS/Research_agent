@@ -1,4 +1,5 @@
 """Ollama 로컬 요청과 스트리밍, 프롬프트, API 오류 처리."""
+from tools.metrics import stage
 import json
 import re
 import time
@@ -74,6 +75,7 @@ def local_post(endpoint,payload,timeout):
     return data
 
 
+@stage("로컬 답변 생성")
 def korean_code_answer(model, rows, question, timeout):
     missing = rows[0].get("missing_project_name")
     prefix = ""
@@ -100,7 +102,8 @@ def korean_code_answer(model, rows, question, timeout):
     for attempt in range(2):
         prompt = f"자료: {evidence}\n질문: {question}\n{instructions}"
         body["messages"][1:] = [{"role": "user", "content": prompt}]
-        result = local_post("chat", body, timeout)
+        with stage("답변 재시도" if attempt else "첫 답변 요청", llm=True):
+            result = local_post("chat", body, timeout)
         try:
             answer = json.loads(result["message"]["content"])["answer"]
         except (KeyError, TypeError, ValueError):
@@ -143,7 +146,10 @@ def summarize_local(model, papers, question, timeout, code=False):
     parts = []
     print(f"[Ollama] 근거 기반 답변 생성 중 · 응답 대기 한도 {timeout}초 · Ctrl+C로 중단", flush=True)
     try:
-        with build_opener(ProxyHandler({}),NoRedirect()).open(request, timeout=timeout) as response:
+        with (
+            stage("요약 모델 요청", llm=True),
+            build_opener(ProxyHandler({}),NoRedirect()).open(request, timeout=timeout) as response,
+        ):
             for line in response:
                 if not line.strip():
                     continue

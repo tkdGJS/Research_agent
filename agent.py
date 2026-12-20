@@ -1,4 +1,5 @@
 """LangGraph 노드 구성과 실행, 검색 결과 전달 및 답변 생성."""
+from tools.metrics import stage
 import json
 import os
 import re
@@ -35,7 +36,8 @@ def run_tools(state,cfg):
         selected_venues = venues(state["question"]) if name=="search_usenix" else []
         print(f"[실행] {name} · 학회 {', '.join(selected_venues) or '전체'}",flush=True)
         try:
-            found = TOOLS[name](term,limit,cfg.latest,selected_venues)
+            with stage(name):
+                found = TOOLS[name](term,limit,cfg.latest,selected_venues)
         except ERRORS as exc:
             getattr(cfg,"trace",[]).append((name,term,via,"실패"))
             failures.append(name)
@@ -56,22 +58,25 @@ def evidence(rows):
     return [dict(g[i]) for i in range(3) for g in groups if i<len(g)][:4]
 
 
+@stage("논문 요약")
 def answer_node(state,cfg,client):
     papers = evidence(state["rows"])
     print("[요약 대상]", [p["number"] for p in papers], flush=True)
     for p in papers:
         if p["source"]=="USENIX":
             try:
-                p["abstract"]=get_abstract(p["url"])
+                with stage("USENIX 초록 조회"):
+                    p["abstract"]=get_abstract(p["url"])
             except ERRORS as exc:
                 print(f"[초록 조회 실패] {p['number']} · {exc}")
         p["abstract"]=p["abstract"][:600]
     if cfg.provider=="ollama":
         return {"answer":summarize_local(cfg.model,papers,state["question"],cfg.timeout)}
-    answer=client.chat.completions.create(model=cfg.model,messages=[
-        {"role":"system","content":RULES},
-        {"role":"user","content":state["question"]+"\n"+json.dumps(papers,ensure_ascii=False)}
-    ]).choices[0].message.content or ""
+    with stage("요약 모델 요청", llm=True):
+        answer=client.chat.completions.create(model=cfg.model,messages=[
+            {"role":"system","content":RULES},
+            {"role":"user","content":state["question"]+"\n"+json.dumps(papers,ensure_ascii=False)}
+        ]).choices[0].message.content or ""
     print(answer)
     return {"answer":answer}
 

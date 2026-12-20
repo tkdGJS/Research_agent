@@ -1,4 +1,5 @@
 """검색 출처 선택 규칙, 인자 검증, LLM Tool Call 해석."""
+from tools.metrics import stage
 import json
 import re
 
@@ -97,13 +98,15 @@ def choose(q, calls, source="auto", query=""):
     return plan
 
 
+@stage("논문 검색 계획")
 def select_node(state, cfg, client):
     q = state["question"]
     calls = []
     if not cfg.query:
-        msg = client.chat.completions.create(model=cfg.model, tools=SCHEMAS,
-            messages=[{"role":"system","content":SYSTEM},
-                      {"role":"user","content":q+cfg.suffix}]).choices[0].message
+        with stage("도구 선택 요청", llm=True):
+            msg = client.chat.completions.create(model=cfg.model, tools=SCHEMAS,
+                messages=[{"role":"system","content":SYSTEM},
+                          {"role":"user","content":q+cfg.suffix}]).choices[0].message
         calls = msg.tool_calls or []
         for call in calls:
             print("[LLM Tool Call]", repr(call.function.name), repr(call.function.arguments)[:150])
@@ -115,6 +118,7 @@ def select_node(state, cfg, client):
     return {"plan":plan}
 
 
+@stage("로컬 검색 계획")
 def local_select(state,cfg):
     q=state["question"]
     term=q
@@ -141,7 +145,8 @@ def local_select(state,cfg):
         if cfg.model.startswith("qwen3:"):
             req["think"]=False
         try:
-            msg=local_post("chat",req,cfg.timeout)["message"]
+            with stage("검색어 및 전략 요청", llm=True):
+                msg=local_post("chat",req,cfg.timeout)["message"]
             for call in msg.get("tool_calls") or []:
                 fn=call["function"]
                 args=fn["arguments"]

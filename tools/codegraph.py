@@ -2,6 +2,7 @@
 import json
 import re
 import subprocess
+from .metrics import stage
 from pathlib import Path
 
 from .local import source_files
@@ -12,11 +13,13 @@ def run_graph(project, command, symbol, timeout, file=None):
             "--limit", "500" if command == "query" else "30"]
     if file:
         args.extend(["--file", file])
-    result = subprocess.run(args + ["--", symbol], capture_output=True,
-                            text=True, timeout=min(timeout, 30), check=True)
-    return json.loads(result.stdout)
+    with stage(f"codegraph {command}"):
+        result = subprocess.run(args + ["--", symbol], capture_output=True,
+                                text=True, timeout=min(timeout, 30), check=True)
+        return json.loads(result.stdout)
 
 
+@stage("CodeGraph 검색")
 def search_codegraph(question, cfg, term):
     root = cfg.root
     project = next((p for p in (root, *root.parents)
@@ -73,7 +76,8 @@ def search_codegraph(question, cfg, term):
 
     # Use the same file exclusions and secret masking as local RAG.
     paths = {project / node["filePath"] for node, _, _ in locations}
-    sources = dict(source_files(root, paths))
+    with stage("소스 파일 조회"):
+        sources = dict(source_files(root, paths))
     results = []
     for node, line, relation in locations:
         relative = str((project / node["filePath"]).relative_to(root))

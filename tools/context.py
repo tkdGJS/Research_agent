@@ -1,7 +1,9 @@
 """Combine ranked snippets while keeping the final prompt bounded."""
+from .metrics import stage
 from itertools import zip_longest
 
 
+@stage("검색 결과 병합")
 def merge_context(graph_rows, vector_rows, limit):
     results = []
     remaining = 8000  # Character budget for source excerpts, before JSON formatting.

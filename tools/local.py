@@ -1,6 +1,7 @@
 """파일 탐색과 청킹, 키워드 검색, 벡터 캐시 및 하이브리드 순위 계산."""
 import os
 import re
+from .metrics import stage
 from collections import Counter
 from http.client import HTTPException
 import hashlib
@@ -89,6 +90,7 @@ def words(text):
     return result
 
 
+@stage("키워드 점수 계산")
 def lexical(rows,q):
     query=set(words(q))
     counts=[Counter(words(r["text"])) for r in rows]
@@ -109,6 +111,7 @@ def lexical(rows,q):
     return scores
 
 
+@stage("임베딩 요청", embed=True)
 def embed(inputs, timeout):
     data=local_post("embed",{"model":EMBED,"input":inputs,"truncate":False},timeout)
     vectors=data["embeddings"]
@@ -138,6 +141,7 @@ def open_index(root):
             yield collection, directory
 
 
+@stage("색인 동기화")
 def synchronize(collection, directory, cfg, rebuild):
     records = {}
     for row in chunks(cfg.root):
@@ -165,6 +169,7 @@ def synchronize(collection, directory, cfg, rebuild):
     dirty.unlink()
 
 
+@stage("인덱스 구축")
 def build_index(cfg):
     try:
         with open_index(cfg.root) as (collection, directory):
@@ -175,22 +180,26 @@ def build_index(cfg):
         raise SystemExit(f"색인 실패: {exc}") from exc
 
 
+@stage("벡터 검색")
 def indexed_search(query, cfg):
     with open_index(cfg.root) as (collection, directory):
         if cfg.reindex or not (directory / "snapshot").exists() or (directory / "incomplete").exists():
             synchronize(collection, directory, cfg, rebuild=cfg.reindex)
-        data = collection.get(include=["documents", "metadatas"])
+        with stage("ChromaDB 문서 조회"):
+            data = collection.get(include=["documents", "metadatas"])
         rows = [dict(meta, text=doc) for meta, doc in zip(data["metadatas"], data["documents"])]
         if not rows:
             return [], []
         if project_overview(query, cfg.root, rows):
             return rows, []
         prompt = "Instruct: Retrieve relevant code and documentation for the question\nQuery: "
-        result = collection.query(
-            query_embeddings=embed([prompt + query], cfg.timeout),
-            n_results=min(len(rows), max(50, cfg.top_k * 10)),
-            include=["distances"]
-        )
+        vector = embed([prompt + query], cfg.timeout)
+        with stage("ChromaDB 유사도 검색"):
+            result = collection.query(
+                query_embeddings=vector,
+                n_results=min(len(rows), max(50, cfg.top_k * 10)),
+                include=["distances"]
+            )
         scores = dict(zip(result["ids"][0], result["distances"][0]))
         return rows, [1 - scores.get(key, 1) for key in data["ids"]]
 
@@ -211,16 +220,22 @@ def project_overview(query, root, rows):
     return sorted(docs, key=lambda row: (len(row["file"]), row["file"]))
 
 
+@stage("파일 탐색 및 분할")
+def read_chunks(root):
+    return list(chunks(root))
+
+
+@stage("RAG 검색")
 def search_local(query, cfg, extra=""):
     vectors = []
     if cfg.keyword:
-        rows = list(chunks(cfg.root))
+        rows = read_chunks(cfg.root)
     else:
         try:
             rows, vectors = indexed_search(extra or query, cfg)
         except (ImportError, OSError, ValueError, KeyError, TypeError, HTTPException) as exc:
             print(f"[벡터 검색 실패] {exc} · 키워드 검색으로 계속합니다.")
-            rows = list(chunks(cfg.root))
+            rows = read_chunks(cfg.root)
     if not rows:
         return []
     print(f"[범위] {len(set(r['file'] for r in rows))}개 파일 · {len(rows)}개 조각")
@@ -231,6 +246,11 @@ def search_local(query, cfg, extra=""):
     methods = [(lexical(rows, query + " " + extra), 1.2)]
     if vectors:
         methods.append((vectors, 1.0))
+    return rank_rows(rows, methods, query, cfg)
+
+
+@stage("RRF 순위 통합")
+def rank_rows(rows, methods, query, cfg):
     # Reciprocal rank fusion. 검색 결과가 없는 키워드는 순위에 포함하지 않는다.
     ranks=Counter()
     for scores,weight in methods:

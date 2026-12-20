@@ -1,5 +1,5 @@
 """LangGraph 노드 구성과 실행, 검색 결과 전달 및 답변 생성."""
-from tools.metrics import stage
+from tools.metrics import record_usage, stage
 import json
 import os
 import re
@@ -22,6 +22,7 @@ class State(TypedDict, total=False):
     question: str
     plan: list
     strategy: str
+    decision: dict
     vector_rows: list
     graph_rows: list
     rows: list
@@ -73,10 +74,13 @@ def answer_node(state,cfg,client):
     if cfg.provider=="ollama":
         return {"answer":summarize_local(cfg.model,papers,state["question"],cfg.timeout)}
     with stage("요약 모델 요청", llm=True):
-        answer=client.chat.completions.create(model=cfg.model,messages=[
+        response=client.chat.completions.create(model=cfg.model,messages=[
             {"role":"system","content":RULES},
             {"role":"user","content":state["question"]+"\n"+json.dumps(papers,ensure_ascii=False)}
-        ]).choices[0].message.content or ""
+        ])
+        if response.usage:
+            record_usage(response.usage.prompt_tokens, response.usage.completion_tokens)
+        answer = response.choices[0].message.content or ""
     print(answer)
     return {"answer":answer}
 
@@ -182,8 +186,8 @@ def run_local(cfg):
                 state.update(vector(state) if node == "vector" else codegraph(state))
             state.update(merge(state))
             if state["rows"] and not cfg.list_only:
-                answer(state)
-        return
+                state.update(answer(state))
+        return state
     graph=StateGraph(State)
     graph.add_node("select",select)
     graph.add_node("vector", vector)
@@ -196,7 +200,7 @@ def run_local(cfg):
     graph.add_edge("codegraph", "merge")
     graph.add_conditional_edges("merge",lambda s: END if cfg.list_only or not s["rows"] else "answer",["answer",END])
     graph.add_edge("answer",END)
-    graph.compile().invoke(state)
+    return graph.compile().invoke(state)
 
 
 def run_papers(cfg, ap):

@@ -1,0 +1,38 @@
+[
+  {
+    "id": "docs-policies",
+    "question": "vendor_v8 README에 나온 두 opt-in 정책의 이름만 근거 번호와 함께 한 문장으로 알려줘.",
+    "strategy": "rag",
+    "answer_terms": ["slo_srpt", "tbt_slo_profiled"],
+    "query_terms": ["vendor_v8"],
+    "evidence": [
+      {"file": "README_ZONEATTEN_0_8.md", "line": 8, "contains": "slo_srpt"},
+      {"file": "README_ZONEATTEN_0_8.md", "line": 13, "contains": "tbt_slo_profiled"}
+    ],
+    "reference": "두 opt-in 정책은 slo_srpt와 tbt_slo_profiled이다. 두 이름이 모두 정확해야 한다."
+  },
+  {
+    "id": "reclaim-callers",
+    "question": "scheduled_prefill_reclaim_blocks를 직접 호출하는 두 곳의 함수 이름(프로퍼티 포함)을 근거 번호와 함께 한 줄로 알려줘.",
+    "strategy": "codegraph",
+    "answer_terms": ["hard_reclaim_blocks", "_scheduled_prefill_fit_capacity_claim"],
+    "query_terms": ["scheduled_prefill_reclaim_blocks"],
+    "evidence": [
+      {"file": "vllm/v1/core/sched/scheduler.py", "line": 326, "contains": "scheduled_prefill_reclaim_blocks("},
+      {"file": "vllm/v1/core/sched/scheduler.py", "line": 6172, "contains": "scheduled_prefill_reclaim_blocks("}
+    ],
+    "reference": "직접 호출하는 두 곳은 hard_reclaim_blocks와 _scheduled_prefill_fit_capacity_claim이다. 두 이름을 모두 정확히 제시해야 한다."
+  },
+  {
+    "id": "victim-default",
+    "question": "vendor_v8 README의 기본 victim 정책 값과 ResidencyVictimPolicy.parse에서 빈 문자열을 받았을 때 반환하는 멤버 이름을 비교해줘. 각 근거를 인용해서 두 문장으로 답해줘.",
+    "strategy": "hybrid",
+    "answer_terms": ["longest_logical_context_first", "LONGEST_LOGICAL_CONTEXT_FIRST"],
+    "query_terms": ["vendor_v8", "ResidencyVictimPolicy"],
+    "evidence": [
+      {"file": "README_ZONEATTEN_0_8.md", "line": 30, "contains": "longest_logical_context_first"},
+      {"file": "vllm/v1/core/sched/residency_policy.py", "line": 24, "contains": "\"\": cls.LONGEST_LOGICAL_CONTEXT_FIRST"}
+    ],
+    "reference": "문서 기본값 longest_logical_context_first와 빈 문자열에 대해 반환되는 LONGEST_LOGICAL_CONTEXT_FIRST가 같은 정책임을 설명한다. 두 값 모두 필요하다."
+  }
+]

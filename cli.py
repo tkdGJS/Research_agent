@@ -53,10 +53,15 @@ def make_parser():
     paths.add_argument("--index", help="폴더의 ChromaDB 색인을 새로 구축")
     ap.add_argument("--update", action="store_true", help="--index에서 변경 사항만 갱신")
     paths.add_argument("--root", help="지정한 로컬 폴더만 검색")
-    ap.add_argument("--retriever", choices=["rag","codegraph","hybrid","auto"], default="rag",
+    ap.add_argument("--retriever", choices=["rag","codegraph","hybrid","auto"],
                     help="로컬 검색 방식 (기본 rag)")
     ap.add_argument("--llm-tool",action="store_true",help="로컬 검색어를 Ollama Tool Call로 추가 생성")
     ap.add_argument("--keyword",action="store_true",help="임베딩 생략")
     ap.add_argument("--reindex",action="store_true",help="로컬 벡터 캐시 재생성")
     ap.add_argument("--top-k",type=int,default=4,help="로컬 근거 조각 수")
+    evaluation = ap.add_argument_group("로컬 검색 비교 평가")
+    evaluation.add_argument("--evaluate", metavar="CASES.json", help="정답셋 평가 (기본 네 검색 방식 모두 실행)")
+    evaluation.add_argument("--judge-model", help="채점용 로컬 Ollama 모델 (기본 답변 모델)")
+    evaluation.add_argument("--eval-output", metavar="FILE.json", help="새 평가 보고서 경로")
+    evaluation.add_argument("--repeat", type=int, default=1, help="각 평가 질문 반복 횟수")
     return ap

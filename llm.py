@@ -1,5 +1,5 @@
 """Ollama 로컬 요청과 스트리밍, 프롬프트, API 오류 처리."""
-from tools.metrics import stage
+from tools.metrics import record_usage, stage
 import json
 import re
 import time
@@ -70,6 +70,7 @@ def local_post(endpoint,payload,timeout):
                 headers={"Content-Type":"application/json"})
     with build_opener(ProxyHandler({}),NoRedirect()).open(req,timeout=timeout) as r:
         data=json.load(r)
+    record_usage(data.get("prompt_eval_count"), data.get("eval_count"), embedding=endpoint == "embed")
     if data.get("error"):
         raise ValueError(str(data["error"])[:200])
     return data
@@ -163,6 +164,7 @@ def summarize_local(model, papers, question, timeout, code=False):
                     parts.append(token)
                     print(token, end="", flush=True)
                 if event.get("done"):
+                    record_usage(event.get("prompt_eval_count"), event.get("eval_count"))
                     print(f"\n[응답 소요 {time.monotonic()-start:.1f}초]")
                     if not parts:
                         raise ValueError("모델이 빈 답변을 반환했습니다.")

@@ -11,6 +11,12 @@ def main():
     if cfg.self_test:
         from tests.test_agent import self_test
         return self_test()
+    if cfg.evaluate:
+        from tools.evaluate import evaluate
+        return evaluate(cfg, parser)
+    if cfg.judge_model or cfg.eval_output or cfg.repeat != 1:
+        parser.error("--evaluate CASES.json과 함께 사용하세요.")
+    cfg.retriever = cfg.retriever or "rag"
     with report():
         try:
             if cfg.retriever != "rag" and cfg.root is None:

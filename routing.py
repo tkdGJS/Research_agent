@@ -1,5 +1,5 @@
 """검색 출처 선택 규칙, 인자 검증, LLM Tool Call 해석."""
-from tools.metrics import stage
+from tools.metrics import record_usage, stage
 import json
 import re
 
@@ -104,9 +104,12 @@ def select_node(state, cfg, client):
     calls = []
     if not cfg.query:
         with stage("도구 선택 요청", llm=True):
-            msg = client.chat.completions.create(model=cfg.model, tools=SCHEMAS,
+            response = client.chat.completions.create(model=cfg.model, tools=SCHEMAS,
                 messages=[{"role":"system","content":SYSTEM},
-                          {"role":"user","content":q+cfg.suffix}]).choices[0].message
+                          {"role":"user","content":q+cfg.suffix}])
+            if response.usage:
+                record_usage(response.usage.prompt_tokens, response.usage.completion_tokens)
+            msg = response.choices[0].message
         calls = msg.tool_calls or []
         for call in calls:
             print("[LLM Tool Call]", repr(call.function.name), repr(call.function.arguments)[:150])
@@ -125,6 +128,7 @@ def local_select(state,cfg):
     origin="--root 로컬 지정"
     mode = getattr(cfg, "retriever", "rag")
     strategy = "hybrid" if mode == "auto" else mode
+    decision = {}
     if mode != "rag":
         term = re.sub("리클레임|메모리 회수", "reclaim", q)
     if cfg.llm_tool or (mode == "auto" and not cfg.check):
@@ -156,6 +160,8 @@ def local_select(state,cfg):
                     if mode == "auto" and args.get("strategy") in ("rag", "codegraph", "hybrid"):
                         strategy = args["strategy"]
                     term=args["query"].strip()[:300]
+                    # Keep the model's decision separate from the fallback strategy.
+                    decision = {"strategy": args.get("strategy"), "query": term}
                     origin="LLM Tool Call"
                     break
         except ERRORS as e:
@@ -163,4 +169,4 @@ def local_select(state,cfg):
         if origin!="LLM Tool Call":
             print("[LLM 호출 제안 없음] 원래 질문으로 로컬 검색")
     print(f"[선택 · {origin}] {strategy}(query={term!r})")
-    return {"plan":[("search_local",term,origin)], "strategy": strategy}
+    return {"plan":[("search_local",term,origin)], "strategy": strategy, "decision": decision}
